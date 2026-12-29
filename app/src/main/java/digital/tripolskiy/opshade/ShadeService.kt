@@ -74,36 +74,46 @@ class ShadeService : AccessibilityService(), TileHost {
     }
 
     override fun onServiceConnected() {
-        super.onServiceConnected()
-        running = this
-        wm = getSystemService(WindowManager::class.java)
-        owner.start()
-        tiles = TileRepository(this)
-        blurEnabled = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && wm.isCrossWindowBlurEnabled
+        try {
+            super.onServiceConnected()
+            running = this
+            wm = getSystemService(WindowManager::class.java)
+            owner.start()
+            tiles = TileRepository(this)
+            blurEnabled = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && BlurCompat.isCrossWindowBlurEnabled(wm)
 
-        val dm = resources.displayMetrics
-        // Layouts are proportional to the OnePlus 12's 360dp width, so distances scale the same way.
-        val unit = dm.density * (dm.widthPixels / dm.density / 360f)
-        controller = ShadeController(
-            scope,
-            openDistance = 150f * unit,
-            expandDistance = 220f * unit,
-            flingVelocity = 250f * dm.density,
-            onShownChange = ::setShadeShown,
-        )
+            val dm = resources.displayMetrics
+            // Layouts are proportional to the OnePlus 12's 360dp width, so distances scale the same way.
+            val unit = dm.density * (dm.widthPixels / dm.density / 360f)
+            controller = ShadeController(
+                scope,
+                openDistance = 150f * unit,
+                expandDistance = 220f * unit,
+                flingVelocity = 250f * dm.density,
+                onShownChange = ::setShadeShown,
+            )
 
-        addShadeWindow()
-        addCatcherWindow()
+            addShadeWindow()
+            addCatcherWindow()
 
-        registerReceiver(screenReceiver, IntentFilter().apply {
-            addAction(Intent.ACTION_SCREEN_OFF)
-            addAction(Intent.ACTION_SCREEN_ON)
-            addAction(Intent.ACTION_USER_PRESENT)
-        })
-        updateCatcher()
+            registerReceiver(screenReceiver, IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_USER_PRESENT)
+            })
+            updateCatcher()
 
-        scope.launch {
-            snapshotFlow { controller.expansion.value }.collect { applyBlur(it) }
+            scope.launch {
+                snapshotFlow { controller.expansion.value }.collect { applyBlur(it) }
+            }
+        } catch (t: Throwable) {
+            android.util.Log.e("OpShade", "ShadeService failed to connect", t)
+            running = null
+            try { if (::catcher.isInitialized) wm.removeViewImmediate(catcher) } catch (_: Throwable) {}
+            try { if (::shadeRoot.isInitialized) wm.removeViewImmediate(shadeRoot) } catch (_: Throwable) {}
+            try { owner.destroy() } catch (_: Throwable) {}
+            try { scope.cancel() } catch (_: Throwable) {}
+            // Do not rethrow: crashing the service makes Android mark it as malfunctioning.
         }
     }
 
@@ -278,9 +288,10 @@ class ShadeService : AccessibilityService(), TileHost {
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
         ).apply {
             title = "OpShade"
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                if (blurEnabled) flags = flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
-                blurBehindRadius = 0
+            // FLAG_BLUR_BEHIND / blurBehindRadius are API 31+; route through compat to avoid
+            // class verification failures on Android 11.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && blurEnabled) {
+                BlurCompat.enable(this)
             }
         }
         wm.addView(shadeRoot, shadeParams)
@@ -290,14 +301,14 @@ class ShadeService : AccessibilityService(), TileHost {
         if (shown) openedAt = android.os.SystemClock.uptimeMillis()
         val f = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
         shadeParams.flags = if (shown) shadeParams.flags and f.inv() else shadeParams.flags or f
-        if (!shown && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) shadeParams.blurBehindRadius = 0
+        if (!shown && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) BlurCompat.clear(shadeParams)
         shadeRoot.visibility = if (shown) View.VISIBLE else View.GONE
         // Pixel's adaptive refresh rate maps the "high" category to 90 Hz on this panel,
         // so ask for the panel's full 120 Hz explicitly while the shade is on screen.
         // preferredRefreshRate (API 26) is safe on Android 11; requestedFrameRate (API 35) is guarded below.
         shadeParams.preferredRefreshRate = if (shown) maxRefreshRate else 0f
         if (Build.VERSION.SDK_INT >= 35) {
-            setFrameRateVote(shadeRoot, if (shown) maxRefreshRate else View.REQUESTED_FRAME_RATE_CATEGORY_DEFAULT)
+            FrameRateCompat.set(shadeRoot, if (shown) maxRefreshRate else 0f)
         }
         wm.updateViewLayout(shadeRoot, shadeParams)
 
@@ -317,21 +328,15 @@ class ShadeService : AccessibilityService(), TileHost {
         wm.defaultDisplay.supportedModes.maxOf { it.refreshRate }
     }
 
-    private fun setFrameRateVote(v: View, rate: Float) {
-        if (Build.VERSION.SDK_INT >= 35) {
-            v.requestedFrameRate = rate
-            if (v is android.view.ViewGroup) for (i in 0 until v.childCount) setFrameRateVote(v.getChildAt(i), rate)
-        }
-    }
-
     private fun applyBlur(expansion: Float) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
         if (!blurEnabled || shadeRoot.visibility != View.VISIBLE) return
         // OxygenOS ramps the blur in over the first third of the pull (blur fraction = f / 0.33).
         val max = (120 * resources.displayMetrics.density).roundToInt()
         val r = ((expansion / 0.33f).coerceIn(0f, 1f) * max).roundToInt()
-        if (abs(r - shadeParams.blurBehindRadius) >= 6 || (r == 0) != (shadeParams.blurBehindRadius == 0)) {
-            shadeParams.blurBehindRadius = r
+        val current = BlurCompat.radius(shadeParams)
+        if (abs(r - current) >= 6 || (r == 0) != (current == 0)) {
+            BlurCompat.setRadius(shadeParams, r)
             wm.updateViewLayout(shadeRoot, shadeParams)
         }
     }
@@ -369,12 +374,9 @@ class ShadeService : AccessibilityService(), TileHost {
         controller.close()
         pi ?: return
         val options = ActivityOptions.makeBasic()
-        if (Build.VERSION.SDK_INT >= 34) {
-            // Notification click intents are started from the background; lend them our
-            // accessibility-service start privilege, as SystemUI does with its own.
-            @Suppress("DEPRECATION")
-            options.setPendingIntentBackgroundActivityStartMode(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED)
-        }
+        // Notification click intents are started from the background; lend them our
+        // accessibility-service start privilege, as SystemUI does with its own.
+        PendingIntentCompat.allowBackgroundStart(options)
         try {
             pi.send(this, 0, null, null, null, null, options.toBundle())
         } catch (_: Exception) {
