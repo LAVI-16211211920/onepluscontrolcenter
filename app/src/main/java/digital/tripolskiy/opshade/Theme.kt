@@ -3,9 +3,12 @@ package digital.tripolskiy.opshade
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Typeface
+import android.os.Build
 import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.ReadOnlyComposable
@@ -60,7 +63,12 @@ data class ShadePalette(
     companion object {
         fun from(ctx: Context): ShadePalette {
             val dark = ctx.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
-            val s = if (dark) dynamicDarkColorScheme(ctx) else dynamicLightColorScheme(ctx)
+            val s = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                if (dark) dynamicDarkColorScheme(ctx) else dynamicLightColorScheme(ctx)
+            } else {
+                // Android 11 has no dynamic (wallpaper) colors; use static Material 3 fallback.
+                if (dark) fallbackDarkScheme() else fallbackLightScheme()
+            }
             return ShadePalette(
                 dark = dark,
                 active = s.primary,
@@ -80,6 +88,34 @@ data class ShadePalette(
                 onDanger = s.onError,
             )
         }
+
+        private fun fallbackLightScheme() = lightColorScheme(
+            primary = Color(0xFF0061A4),
+            onPrimary = Color(0xFFFFFFFF),
+            surfaceDim = Color(0xFFD9D9E0),
+            surfaceBright = Color(0xFFF9F9FF),
+            surfaceContainerLow = Color(0xFFF3F3FA),
+            surfaceContainer = Color(0xFFEDEDF4),
+            surfaceContainerHigh = Color(0xFFE7E8EE),
+            onSurface = Color(0xFF1A1C1E),
+            onSurfaceVariant = Color(0xFF43474E),
+            error = Color(0xFFBA1A1A),
+            onError = Color(0xFFFFFFFF),
+        )
+
+        private fun fallbackDarkScheme() = darkColorScheme(
+            primary = Color(0xFF9ECAFF),
+            onPrimary = Color(0xFF003258),
+            surfaceDim = Color(0xFF111318),
+            surfaceBright = Color(0xFF37393E),
+            surfaceContainerLow = Color(0xFF191C20),
+            surfaceContainer = Color(0xFF1D2024),
+            surfaceContainerHigh = Color(0xFF282A2F),
+            onSurface = Color(0xFFE2E2E9),
+            onSurfaceVariant = Color(0xFFC3C6CF),
+            error = Color(0xFFFFB4AB),
+            onError = Color(0xFF690005),
+        )
     }
 }
 

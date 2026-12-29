@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.ComponentActivity
@@ -125,11 +126,25 @@ class SetupActivity : ComponentActivity() {
             Item("Do Not Disturb access", "Do Not Disturb tile.", nm.isNotificationPolicyAccessGranted) {
                 open(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)
             }
-            Item(
-                "Location and nearby devices", "Wi-Fi network name and Bluetooth state.",
-                granted(Manifest.permission.ACCESS_FINE_LOCATION) && granted(Manifest.permission.BLUETOOTH_CONNECT),
-            ) {
-                requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.BLUETOOTH_CONNECT), 1)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                Item("Notifications", "Required on Android 13+ to show sample notifications.", granted(Manifest.permission.POST_NOTIFICATIONS)) {
+                    requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 3)
+                }
+            }
+            run {
+                val btGranted = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || granted(Manifest.permission.BLUETOOTH_CONNECT)
+                val nearbyGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    granted(Manifest.permission.NEARBY_WIFI_DEVICES) || granted(Manifest.permission.ACCESS_FINE_LOCATION)
+                } else granted(Manifest.permission.ACCESS_FINE_LOCATION)
+                Item(
+                    "Location and nearby devices", "Wi-Fi network name and Bluetooth state.",
+                    btGranted && nearbyGranted,
+                ) {
+                    val perms = mutableListOf(Manifest.permission.ACCESS_FINE_LOCATION)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) perms.add(Manifest.permission.BLUETOOTH_CONNECT)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) perms.add(Manifest.permission.NEARBY_WIFI_DEVICES)
+                    requestPermissions(perms.toTypedArray(), 1)
+                }
             }
             Item(
                 "Secure settings (adb)", "Eye Comfort tile. Grant once: adb shell pm grant $packageName android.permission.WRITE_SECURE_SETTINGS",

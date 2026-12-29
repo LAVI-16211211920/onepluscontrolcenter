@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.ConnectivityManager
 import android.nfc.NfcAdapter
+import android.os.Build
 import android.provider.AlarmClock
 import android.provider.MediaStore
 import android.provider.Settings
@@ -90,7 +91,12 @@ class SensorAccessTile(id: String, private val sensor: Int, private val name: St
             blocked = !blocked
             return !blocked
         }
-        host.launch(settingsIntent(Settings.ACTION_PRIVACY_SETTINGS))
+        host.launch(
+            settingsIntent(
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Settings.ACTION_PRIVACY_SETTINGS
+                else Settings.ACTION_SECURITY_SETTINGS,
+            ),
+        )
         return null
     }
 

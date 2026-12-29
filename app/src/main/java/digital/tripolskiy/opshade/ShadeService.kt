@@ -79,7 +79,7 @@ class ShadeService : AccessibilityService(), TileHost {
         wm = getSystemService(WindowManager::class.java)
         owner.start()
         tiles = TileRepository(this)
-        blurEnabled = wm.isCrossWindowBlurEnabled
+        blurEnabled = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && wm.isCrossWindowBlurEnabled
 
         val dm = resources.displayMetrics
         // Layouts are proportional to the OnePlus 12's 360dp width, so distances scale the same way.
@@ -278,8 +278,10 @@ class ShadeService : AccessibilityService(), TileHost {
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
         ).apply {
             title = "OpShade"
-            if (blurEnabled) flags = flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
-            blurBehindRadius = 0
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                if (blurEnabled) flags = flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
+                blurBehindRadius = 0
+            }
         }
         wm.addView(shadeRoot, shadeParams)
     }
@@ -288,12 +290,15 @@ class ShadeService : AccessibilityService(), TileHost {
         if (shown) openedAt = android.os.SystemClock.uptimeMillis()
         val f = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
         shadeParams.flags = if (shown) shadeParams.flags and f.inv() else shadeParams.flags or f
-        if (!shown) shadeParams.blurBehindRadius = 0
+        if (!shown && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) shadeParams.blurBehindRadius = 0
         shadeRoot.visibility = if (shown) View.VISIBLE else View.GONE
         // Pixel's adaptive refresh rate maps the "high" category to 90 Hz on this panel,
         // so ask for the panel's full 120 Hz explicitly while the shade is on screen.
+        // preferredRefreshRate (API 26) is safe on Android 11; requestedFrameRate (API 35) is guarded below.
         shadeParams.preferredRefreshRate = if (shown) maxRefreshRate else 0f
-        setFrameRateVote(shadeRoot, if (shown) maxRefreshRate else View.REQUESTED_FRAME_RATE_CATEGORY_DEFAULT)
+        if (Build.VERSION.SDK_INT >= 35) {
+            setFrameRateVote(shadeRoot, if (shown) maxRefreshRate else View.REQUESTED_FRAME_RATE_CATEGORY_DEFAULT)
+        }
         wm.updateViewLayout(shadeRoot, shadeParams)
 
         refreshJob?.cancel()
@@ -313,11 +318,14 @@ class ShadeService : AccessibilityService(), TileHost {
     }
 
     private fun setFrameRateVote(v: View, rate: Float) {
-        if (Build.VERSION.SDK_INT >= 35) v.requestedFrameRate = rate
-        if (v is android.view.ViewGroup) for (i in 0 until v.childCount) setFrameRateVote(v.getChildAt(i), rate)
+        if (Build.VERSION.SDK_INT >= 35) {
+            v.requestedFrameRate = rate
+            if (v is android.view.ViewGroup) for (i in 0 until v.childCount) setFrameRateVote(v.getChildAt(i), rate)
+        }
     }
 
     private fun applyBlur(expansion: Float) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
         if (!blurEnabled || shadeRoot.visibility != View.VISIBLE) return
         // OxygenOS ramps the blur in over the first third of the pull (blur fraction = f / 0.33).
         val max = (120 * resources.displayMetrics.density).roundToInt()
@@ -389,14 +397,24 @@ class ShadeService : AccessibilityService(), TileHost {
 
     /** Pixel's own output switcher (devices, cast, volume) for one player. */
     fun openOutputSwitcher(pkg: String, token: android.media.session.MediaSession.Token) {
-        allowSystemUiUntil = android.os.SystemClock.uptimeMillis() + 2000
         controller.close()
-        sendBroadcast(
-            Intent("com.android.systemui.action.LAUNCH_MEDIA_OUTPUT_DIALOG")
-                .setComponent(android.content.ComponentName("com.android.systemui", "com.android.systemui.media.dialog.MediaOutputDialogReceiver"))
-                .putExtra("package_name", pkg)
-                .putExtra("key_media_session_token", token),
-        )
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+            // Pixel's MediaOutputDialogReceiver intent is not available on Android 11 (Realme UI 2.0);
+            // fall back to the system notification shade where the media controls live.
+            openSystemShade()
+            return
+        }
+        allowSystemUiUntil = android.os.SystemClock.uptimeMillis() + 2000
+        try {
+            sendBroadcast(
+                Intent("com.android.systemui.action.LAUNCH_MEDIA_OUTPUT_DIALOG")
+                    .setComponent(android.content.ComponentName("com.android.systemui", "com.android.systemui.media.dialog.MediaOutputDialogReceiver"))
+                    .putExtra("package_name", pkg)
+                    .putExtra("key_media_session_token", token),
+            )
+        } catch (_: Exception) {
+            openSystemShade()
+        }
     }
 
     fun openSystemShade() {

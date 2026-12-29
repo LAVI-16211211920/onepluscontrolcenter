@@ -1,5 +1,6 @@
 package digital.tripolskiy.opshade
 
+import android.Manifest
 import android.accessibilityservice.AccessibilityService
 import android.app.NotificationManager
 import android.app.UiModeManager
@@ -12,7 +13,9 @@ import android.content.res.Configuration
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.location.LocationManager
+import android.content.pm.PackageManager
 import android.net.wifi.WifiManager
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
@@ -34,6 +37,7 @@ import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.WifiTethering
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material.icons.rounded.Share
+import androidx.core.content.ContextCompat
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import kotlinx.coroutines.CoroutineScope
@@ -86,8 +90,23 @@ class WifiTile : Tile("wifi") {
     override fun read(ctx: Context): TileUi {
         val wm = ctx.getSystemService(WifiManager::class.java)
         val on = wm.isWifiEnabled
-        val ssid = if (on) wm.connectionInfo?.ssid?.trim('"')?.takeIf { it.isNotBlank() && it != "<unknown ssid>" } else null
+        val ssid = if (on) readSsid(ctx, wm) else null
         return TileUi(id, if (ssid != null && Demo.enabled(ctx)) Demo.WIFI else ssid ?: "Wi-Fi", Icons.Rounded.Wifi, on)
+    }
+
+    @android.annotation.SuppressLint("MissingPermission")
+    @Suppress("DEPRECATION")
+    private fun readSsid(ctx: Context, wm: WifiManager): String? {
+        val hasPerm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(ctx, Manifest.permission.NEARBY_WIFI_DEVICES) == PackageManager.PERMISSION_GRANTED ||
+                ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        } else {
+            ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        }
+        if (!hasPerm) return null
+        return try {
+            wm.connectionInfo?.ssid?.trim('"')?.takeIf { it.isNotBlank() && it != "<unknown ssid>" }
+        } catch (_: SecurityException) { null }
     }
 
     override suspend fun click(host: TileHost): Boolean? {
